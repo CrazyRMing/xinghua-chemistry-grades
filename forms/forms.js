@@ -11,7 +11,12 @@ const episodePicker = document.querySelector("#episode-picker");
 const episodeButtons = document.querySelector("#episode-buttons");
 const episodeDetail = document.querySelector("#episode-detail");
 const episodeTitle = document.querySelector("#episode-title");
-const episodeSummary = document.querySelector("#episode-summary");
+document.querySelector("#back").addEventListener("click", () => {
+  videoFrameWrap.replaceChildren();
+  episodeDetail.hidden = true;
+  document.body.classList.remove("playing");
+  episodeButtons.querySelector('[aria-pressed="true"]')?.focus();
+});
 const episodeQrControls = document.querySelector("#episode-qr-controls");
 const episodeForms = document.querySelector("#episode-forms");
 const videoFrameWrap = document.querySelector("#video-frame-wrap");
@@ -27,7 +32,7 @@ let formManifest;
 let videos = [];
 let formsByEpisode = new Map();
 let currentEpisode = null;
-let displayMode = "video";
+let showPrevious = false;
 let previousFormIndex = 0;
 
 function readSessionPassword() {
@@ -156,11 +161,11 @@ function updateEpisodeButtonState() {
   }
 }
 
-function renderForm(form, episodeLabel, includeQr) {
+function renderForm(form, episodeLabel) {
   const card = document.createElement("article");
   card.className = "form-card";
   card.dataset.episode = episodeLabel;
-  addText(card, "h3", form.form_key ?? episodeLabel, "form-card-title");
+
 
   const actions = document.createElement("div");
   actions.className = "form-card-actions";
@@ -171,7 +176,7 @@ function renderForm(form, episodeLabel, includeQr) {
     open.href = link;
     open.target = "_blank";
     open.rel = "noopener noreferrer";
-    open.textContent = "開啟表單";
+    open.textContent = (form.form_key ?? episodeLabel) + " ↗";
     open.setAttribute("aria-label", `開啟 ${form.form_key ?? episodeLabel} 表單`);
     actions.append(open);
   } else {
@@ -184,7 +189,7 @@ function renderForm(form, episodeLabel, includeQr) {
     addText(card, "p", "此表單沒有可顯示的 QR code。", "error");
     return card;
   }
-  if (!includeQr) return card;
+
 
   const qr = document.createElement("img");
   qr.className = "form-card-qr";
@@ -213,7 +218,7 @@ function renderVideo(video, label) {
   iframe.referrerPolicy = "strict-origin-when-cross-origin";
   videoFrameWrap.append(iframe);
   videoFrameWrap.hidden = false;
-  videoCaption.textContent = video.title;
+  videoCaption.textContent = "";
   videoOpenLink.href = `https://drive.google.com/file/d/${video.fileId}/view`;
   videoOpenLink.hidden = false;
 }
@@ -240,25 +245,25 @@ function previousEpisodeLabel(label, offset) {
 
 function renderEpisodeQrControls(label) {
   episodeQrControls.replaceChildren();
-  for (const [mode, title] of [
-    ["video", "只看影片"],
-    ["both", "影片＋QR code"],
-    ["qr", "只看 QR code"],
-  ]) {
-    const button = addText(episodeQrControls, "button", title, "qr-visibility-toggle");
-    button.type = "button";
-    button.setAttribute("aria-pressed", String(displayMode === mode));
-    button.addEventListener("click", () => {
-      displayMode = mode;
-      for (const sibling of episodeQrControls.querySelectorAll("button")) {
-        sibling.setAttribute("aria-pressed", String(sibling === button));
-      }
+  const previous = formsByEpisode.get(previousEpisodeLabel(label, 1)) ?? [];
+  if (previous.length) {
+    const field = document.createElement("label");
+    field.className = "qr-variant";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = showPrevious;
+    checkbox.addEventListener("change", () => {
+      showPrevious = checkbox.checked;
+      const variant = episodeQrControls.querySelector(".previous-variant");
+      if (variant) variant.hidden = !showPrevious;
       renderEpisodeForms();
     });
+    field.append(checkbox, document.createTextNode(` 同時顯示 ${previousEpisodeLabel(label, 1)}`));
+    episodeQrControls.append(field);
   }
-  const previous = formsByEpisode.get(previousEpisodeLabel(label, 1)) ?? [];
   if (previous.length > 1) {
-    const field = addText(episodeQrControls, "label", "前一集表單 ", "qr-variant");
+    const field = addText(episodeQrControls, "label", "前一集表單 ", "qr-variant previous-variant");
+    field.hidden = !showPrevious;
     const select = document.createElement("select");
     previous.forEach((form, index) => select.add(new Option(form.form_key, index)));
     select.value = String(previousFormIndex);
@@ -273,37 +278,32 @@ function renderEpisodeQrControls(label) {
 function renderEpisodeForms() {
   episodeForms.replaceChildren();
   if (!currentEpisode) return;
-  episodeDetail.dataset.mode = displayMode;
-
   const current = (formsByEpisode.get(currentEpisode) ?? []).map((form) => ({ label: currentEpisode, form }));
   const previousLabel = previousEpisodeLabel(currentEpisode, 1);
   const previous = (formsByEpisode.get(previousLabel) ?? []).map((form) => ({ label: previousLabel, form }));
-  const older = previousEpisodeLabel(currentEpisode, 2);
-  const olderForms = (formsByEpisode.get(older) ?? []).map((form) => ({ label: older, form }));
-  const forms = displayMode === "both"
-    ? [...current, ...previous.slice(previousFormIndex, previousFormIndex + 1)].slice(0, 2)
-    : displayMode === "qr" ? [...current, ...previous, ...olderForms].slice(0, 3) : current;
+  const forms = showPrevious ? [...current, ...previous.slice(previousFormIndex, previousFormIndex + 1)] : current;
   if (!forms.length) {
     addText(episodeForms, "p", "此 EP 尚無表單。", "data-status");
     return;
   }
-  for (const { label, form } of forms) episodeForms.append(renderForm(form, label, displayMode !== "video"));
+  for (const { label, form } of forms) episodeForms.append(renderForm(form, label));
 }
 
 function selectEpisode(label) {
+  if (label === currentEpisode && !episodeDetail.hidden) return;
   const forms = formsByEpisode.get(label) ?? [];
   const video = videos.find((candidate) => candidate.label === label);
   currentEpisode = label;
   previousFormIndex = 0;
-  if (displayMode === "qr") displayMode = "video";
+  showPrevious = false;
   updateEpisodeButtonState();
   episodeTitle.textContent = `${label}｜${getEpisodeTitle(label, video, forms)}`;
-  episodeSummary.textContent = `${forms.length} 份表單；${video ? "對應影片已載入" : "目前沒有對應影片"}`;
   renderEpisodeQrControls(label);
   renderEpisodeForms();
   renderVideo(video, label);
   episodeDetail.hidden = false;
-  episodeDetail.scrollIntoView({ behavior: "smooth", block: "start" });
+  document.body.classList.add("playing");
+  document.querySelector("#back").focus({ preventScroll: true });
 }
 
 async function activate(password, restored = false) {

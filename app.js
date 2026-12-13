@@ -1,4 +1,4 @@
-const DATA_URL = "data/grades.enc.json?v=20261111-grade-refresh-1";
+const DATA_URL = "data/grades.enc.json?v=20261123-qr-workbench-1";
 const DEFAULT_AAD = "xinghua-chemistry-grades-v1";
 const SESSION_KEY = "xinghua-chemistry-session-v1";
 const SESSION_TTL_MS = 60 * 60 * 1000;
@@ -174,7 +174,6 @@ function saveSessionPassword(password) {
 function clearSessionPassword() {
   try { sessionStorage.removeItem(SESSION_KEY); } catch {}
 }
-
 
 function getCounts(className, episodeId) {
   const counts = { published: 0, pending: 0, missing: 0 };
@@ -403,7 +402,7 @@ function reviewDecisionKey(submission) {
 }
 
 function getReviewDecision(submission) {
-  return reviewDecisionStore.decisions[reviewDecisionKey(submission)] ?? null;
+  return reviewDecisionStore.decisions[reviewDecisionKey(submission)] ?? submission.teacher_decision ?? null;
 }
 
 function loadReviewDecisionStore() {
@@ -1039,7 +1038,11 @@ function renderRows(className, episodes) {
 }
 
 function normalizeSeatInput(value) {
-  const digits = String(value ?? "").normalize("NFKC").replace(/\D/gu, "");
+  const text = String(value ?? "").normalize("NFKC").replace(/\s+/gu, "");
+  const correction = text.match(/^(\d{1,2})打(\d{1,2})$/u);
+  const digits = correction && Number(correction[1]) === Number(correction[2])
+    ? correction[2]
+    : text.match(/\d+/u)?.[0];
   return digits ? String(Number(digits)) : "";
 }
 
@@ -1156,6 +1159,8 @@ async function activate(password, restored = false) {
     el.protectedContent.hidden = false;
     renderHeader();
     if (REVIEW_MODE) {
+      document.querySelector(".projection-badge").href = "./";
+      document.querySelector(".projection-badge").textContent = "返回成績查詢";
       el.classPicker.hidden = true;
       el.studentPicker.hidden = true;
       el.studentPanel.hidden = true;
