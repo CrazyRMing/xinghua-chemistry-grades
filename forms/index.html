@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex,nofollow">
     <title>技高化學｜課堂表單與影片</title>
-    <link rel="stylesheet" href="forms.css?v=20261214-1">
+    <link rel="stylesheet" href="forms.css?v=20261216-1">
   </head>
   <body>
     <main>
@@ -15,7 +15,7 @@
       <section id="access-gate" class="access-gate" aria-labelledby="gate-title">
         <p class="section-kicker">ACCESS</p>
         <h2 id="gate-title">輸入密碼查看課堂內容</h2>
-        <p>密碼正確後才載入 EP 選擇、表單 QR code 與影片。</p>
+        <p>登入後先進入成績查詢，再點「課堂表單與影片」選集。</p>
         <form id="gate-form" method="post" autocomplete="off">
           <label for="password-input">課堂密碼</label>
           <div class="gate-form-row">
@@ -37,11 +37,15 @@
         <div id="episode-buttons" class="episode-buttons" role="group" aria-label="選擇 EP"></div>
       </section>
 
-      <section id="episode-detail" class="episode-detail" aria-live="polite" hidden>
+      <section id="episode-detail" class="episode-detail" hidden>
         <div class="toolbar">
           <button id="back" type="button">選集</button>
-          <h2 id="episode-title"></h2>
+          <h2 id="episode-title" aria-live="polite"></h2>
           <div id="episode-qr-controls" class="episode-qr-controls"></div>
+          <input id="lesson-group" inputmode="numeric" placeholder="班級" maxlength="3" aria-label="計時班級">
+          <button id="start-clock" type="button" aria-live="off">開始計時</button>
+          <button id="clock-help" type="button" aria-haspopup="dialog">計時說明</button>
+          <button id="next-video" type="button">下一集</button>
           <a id="video-open-link" target="_blank" rel="noopener" hidden>原片</a>
         </div>
         <div class="episode-layout">
@@ -54,9 +58,20 @@
         </div>
       </section>
 
+      <dialog id="clock-dialog" aria-labelledby="clock-title">
+        <form method="dialog"><button autofocus>關閉</button></form>
+        <h2 id="clock-title">交卷時間與扣分</h2>
+        <p>確認班級，在影片開始播放時按「開始計時」。以按下按鈕到表單送出的時間為準，暫停影片、切換分頁或全螢幕都不會暫停計時。</p>
+        <p>滿 8 分鐘保留原分數。每提早 1 分鐘扣 10 分，不足 1 分鐘以 1 分鐘計，最低 0 分。</p>
+        <p>例如原本 90 分，6 分 59 秒送出得 70 分，7 分 30 秒得 80 分，8 分鐘得 90 分。</p>
+        <p>每班、每集、每天各計一次。未計時、開始前送出或人工核定分數不自動扣分。切換下一集後請重新按開始。</p>
+        <p id="timer-detail"></p>
+        <p>紀錄只保存在此瀏覽器。請將匯出的計時檔交給成績更新者，匯入後才會更新其他裝置的正式成績。檔案只含班級、集數和台北開始時間。</p>
+        <button type="button" id="export-clock">匯出計時紀錄</button>
+      </dialog>
       <p><a href="../">返回成績顯示頁面</a></p>
       <footer>製作者：超狂阿明 · <a href="mailto:crazyrm01@gmail.com">crazyrm01@gmail.com</a><br>© 2026 超狂阿明. All rights reserved.<br>僅限個人、教育、研究與非營利用途，禁止未經書面授權的商業使用。</footer>
     </main>
-    <script type="module" src="forms.js?v=20261214-1"></script>
+    <script type="module" src="forms.js?v=20261216-1"></script>
   </body>
 </html>

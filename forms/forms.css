@@ -67,15 +67,29 @@ h3 { margin: 0 0 .7rem; font-size: 1.1rem; }
 
 [hidden] { display: none !important; }
 body.playing { overflow: hidden; }
-.playing main > :not(.episode-detail) { display: none; }
+.playing main > :not(.episode-detail, dialog) { display: none; }
 .episode-detail {
   position: fixed; inset: 0; margin: 0; height: 100vh; height: 100dvh;
   padding: max(6px, env(safe-area-inset-top)) max(6px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left)); border: 0; border-radius: 0; background: #102333; color: white;
   display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 6px;
 }
 .toolbar, .episode-qr-controls, .qr-variant { display: flex; align-items: center; gap: .55rem; }
-.toolbar { white-space: nowrap; }
-.toolbar h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 1.1rem; }
+.toolbar { white-space: nowrap; flex-wrap: wrap; gap: 5px; }
+#lesson-group { width: 4rem; height: 44px; font: inherit; text-align: center; border: 0; border-radius: .5rem; }
+#start-clock, #next-video { font-weight: 750; font-variant-numeric: tabular-nums; }
+#start-clock { background: #13766c; }
+#start-clock[data-state="running"] { color: #321b00; background: #ffca55; }
+#start-clock[data-state="done"] { color: #043d33; background: #94efd2; }
+#start-clock:disabled { opacity: 1; cursor: default; }
+#next-video:disabled { opacity: .65; cursor: default; }
+#clock-dialog { color: #102333; width: min(92vw, 34rem); max-height: 88dvh; border: 0; border-radius: 1rem; padding: 1.25rem; }
+#clock-dialog::backdrop { background: #071d30ba; }
+#clock-dialog form { float: right; }
+#clock-dialog button { background: #105850; color: white; padding: .6rem 1rem; border: 0; border-radius: .5rem; min-height: 44px; font: inherit; }
+#timer-detail { font-weight: bold; color: #105850; }
+:fullscreen .toolbar, .episode-detail:fullscreen .toolbar { display: none; }
+.episode-detail:fullscreen { grid-template-rows: minmax(0,1fr); }
+.toolbar h2 { flex: 1; min-width: 4rem; overflow: hidden; text-overflow: ellipsis; font-size: 1.1rem; }
 .toolbar button, .toolbar select, .toolbar a, .qr-variant {
   font: inherit; min-height: 44px; padding-inline: .6rem; background: #203c50;
   color: white; border: 0; border-radius: .5rem; cursor: pointer;

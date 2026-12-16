@@ -1,8 +1,9 @@
+import { classAt, applyTiming, readTimers, timerKey } from "./lesson.mjs";
 const DATA_URL = "data/grades.enc.json?v=20261123-qr-workbench-1";
 const DEFAULT_AAD = "xinghua-chemistry-grades-v1";
 const SESSION_KEY = "xinghua-chemistry-session-v1";
 const SESSION_TTL_MS = 60 * 60 * 1000;
-const REVIEW_MODE = new URLSearchParams(window.location.search).get("view") === "review";
+let REVIEW_MODE = new URLSearchParams(window.location.search).get("view") === "review";
 const REVIEW_DECISION_STORAGE_KEY = "xinghua-chemistry-review-decisions-v1";
 const REVIEW_DECISION_SCHEMA_VERSION = "review-decisions-v1";
 
@@ -65,6 +66,7 @@ const el = {
 
 let data;
 let currentClassName = null;
+let displayedStudent = null;
 let episodeView = "recent";
 let activating = false;
 let reviewDecisionStore = {
@@ -284,8 +286,8 @@ const reviewCategoryLabels = {
   possible_name_seat_swap: "疑似姓名欄與座號欄互填",
   invalid_response: "回覆資料不完整",
   duplicate_submission: "同一 EP 重複送出",
-  outside_class_window: "⚠️ 送出時間超出該班上課時段：不予採計",
-  date_mismatch: "⚠️ 送出日期與班上多數日期不同：不予採計"
+  outside_class_window: "送出時間超出允許時段",
+  date_mismatch: "送出日期與班上多數日期不同"
 };
 
 function getReviewCategories(item) {
@@ -338,13 +340,14 @@ function getReviewDisposition(submission) {
   const resolvedCell = getResolvedGradeCellForSubmission(submission);
   if (resolvedCell) return { status: "resolved", reason: resolvedCell.reason };
   const storedDecision = getReviewDecision(submission);
+  if (storedDecision?.verdict === "unresolved" && !storedDecision.grade_action && !submission.teacher_decision && !isTemporalMismatch(submission)) return { status: "pending" };
   if (storedDecision) return { status: "resolved", reason: storedDecision.note || "教師已保存判斷。" };
   if (submission.teacher_approved === true) return { status: "resolved", reason: submission.teacher_approval_reason || "教師已核准此筆回覆。" };
   const categories = getReviewCategories(submission);
   if (categories.some((category) => HARD_REVIEW_CATEGORIES.has(category))) return { status: "pending" };
   if (categories.length && categories.every((category) => AUTO_RESOLVED_REVIEW_CATEGORIES.has(category))) {
     if (categories.includes("class_or_seat_mismatch") && submission.matched_name) {
-      return { status: "resolved", reason: `姓名已唯一對上 ${submission.roster_class} 班 ${submission.roster_seat} 號 ${submission.matched_name}；自填班級／座號僅作稽核。` };
+      return { status: "resolved", reason: `姓名已唯一對上 ${submission.roster_class} 班 ${submission.roster_seat} 號 ${submission.matched_name}；請核對自填資料。` };
     }
     return { status: "resolved", reason: formatReviewReason(submission) };
   }
@@ -367,11 +370,9 @@ function getPendingReviewSubmissions() {
 }
 
 function getReviewState(student, episodeId, items) {
-  if (getReviewNoticeForStudentEpisode(student, episodeId, items)) return "resolved";
-  if (!items.length) return null;
-  const decisions = items.map(getReviewDecision);
-  if (decisions.every((decision) => decision?.verdict === "confirmed")) return "confirmed";
-  return "pending";
+  if (items.some(i => getReviewDisposition(i).status === "pending")) return "pending";
+  if (items.some(i => identityIssue(i) && !getReviewDecision(i) && !getResolvedGradeCellForSubmission(i) && !i.teacher_approved)) return "identity";
+  return getReviewNoticeForStudentEpisode(student, episodeId, items) ? "confirmed" : null;
 }
 
 function isNameMismatch(item) {
@@ -591,7 +592,7 @@ function renderReviewDecisionCards(submissions, formLabels) {
       verdict.name = "verdict";
       verdict.required = true;
       const verdictOptions = temporalMismatch
-        ? [["", "請選擇"], ["unresolved", "不予採計（時間／日期異常）"]]
+        ? [["", "請選擇"], ["confirmed", "同意採計（確認身分）"], ["unresolved", "不予採計（時間／日期異常）"]]
         : [["", "請選擇"], ["confirmed", "確認身分，可補登"], ["unresolved", "暫不確認，維持待核對"]];
       for (const [value, text] of verdictOptions) {
         const option = document.createElement("option");
@@ -607,9 +608,9 @@ function renderReviewDecisionCards(submissions, formLabels) {
       confirmedFields.className = "review-card__confirmed-fields";
       confirmedFields.dataset.confirmedFields = "true";
       confirmedFields.append(
-        createReviewField("確認後班級（3 位數字）", "confirmed_class", decision?.confirmed_class),
-        createReviewField("確認後座號（數字）", "confirmed_seat", decision?.confirmed_seat),
-        createReviewField("確認後姓名（不可含數字）", "confirmed_name", decision?.confirmed_name)
+        createReviewField("確認後班級（3 位數字）", "confirmed_class", decision?.confirmed_class ?? submission.roster_class),
+        createReviewField("確認後座號（數字）", "confirmed_seat", decision?.confirmed_seat ?? submission.roster_seat),
+        createReviewField("確認後姓名（不可含數字）", "confirmed_name", decision?.confirmed_name ?? submission.matched_name)
       );
       form.append(confirmedFields);
 
@@ -663,15 +664,16 @@ function handleReviewDecisionSubmit(event) {
     setReviewFeedback("找不到這筆原始回覆，請重新載入頁面。", "error");
     return;
   }
-  const fields = isTemporalMismatch(submission) && form.elements.verdict.value === "confirmed"
-    ? { ok: false, message: "時間／日期異常的回覆不予採計。" }
-    : validateReviewDecision(form);
+  const fields = validateReviewDecision(form);
   if (!fields.ok) {
     setReviewFeedback(fields.message, "error");
     form.querySelector("[data-review-status]").textContent = fields.message;
     return;
   }
-  reviewDecisionStore.decisions[reviewDecisionKey(submission)] = makeReviewDecision(submission, fields);
+  reviewDecisionStore.decisions[reviewDecisionKey(submission)] = {
+    ...makeReviewDecision(submission, fields),
+    ...(isTemporalMismatch(submission) ? {grade_action:fields.verdict === "confirmed" ? "accept" : "reject"} : {})
+  };
   const persisted = saveReviewDecisionStore();
   renderReview();
   setReviewFeedback(persisted ? "判斷已保存；課堂結束後請複製或下載 JSON 傳回 Codex。" : "判斷已暫存在本頁，但瀏覽器未能保存；請立即下載 JSON。", persisted ? "success" : "error");
@@ -687,7 +689,7 @@ function getReviewDecisionText(submissions) {
 }
 
 async function copyReviewDecisions() {
-  const json = getReviewDecisionText(getPendingReviewSubmissions());
+  const json = getReviewDecisionText(data.review_submissions ?? []);
   try {
     if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
     await navigator.clipboard.writeText(json);
@@ -709,7 +711,7 @@ async function copyReviewDecisions() {
 
 function downloadReviewDecisions() {
   try {
-    const json = getReviewDecisionText(getPendingReviewSubmissions());
+    const json = getReviewDecisionText(data.review_submissions ?? []);
     const blob = new Blob([json], { type: "application/json;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -752,6 +754,7 @@ function renderReview() {
     }
   }
   renderReviewDecisionCards(submissions, formLabels);
+  el.reviewDecisionCount.textContent = "可匯出 " + buildReviewDecisionExport(allSubmissions).decisions.length + " 筆本機判斷";
   el.reviewBody.replaceChildren();
   if (!submissions.length) {
     const row = document.createElement("tr");
@@ -872,7 +875,7 @@ function getPublishedResult(entry) {
   if (!selected) return null;
   const score = parseScore(selected.published_score ?? selected.score ?? selected.value);
   const submittedAt = getAttemptTime(selected);
-  return score === null ? null : { score, submittedAt, submittedAtValue: parseAttemptTimestamp(submittedAt) };
+  return score === null ? null : { score, preview: selected.timer_preview, submittedAt, submittedAtValue: parseAttemptTimestamp(submittedAt) };
 }
 
 function getEntryStatus(entry) {
@@ -887,7 +890,8 @@ function renderResponseAttempt(container, attempt, index) {
   const article = document.createElement("article");
   article.className = "response-attempt";
   appendText(article, "h3", `第 ${index + 1} 次填寫｜${formatSubmittedAt(getAttemptTime(attempt)) || "時間不明"}`, "response-attempt__title");
-  appendText(article, "p", `原始分數：${attempt.score ?? "—"}/${attempt.score_max ?? 100}｜填入班級：${attempt.input_class ?? "—"}｜座號：${attempt.input_seat ?? "—"}｜姓名：${attempt.input_name ?? "—"}${attempt.published_score !== undefined ? `｜正式分數：${attempt.published_score}/${attempt.published_score_max ?? attempt.score_max ?? 100}` : ""}`, "response-attempt__meta");
+  appendText(article, "p", `原始分數：${attempt.score ?? "—"}/${attempt.score_max ?? 100}｜填入班級：${attempt.input_class ?? "—"}｜座號：${attempt.input_seat ?? "—"}｜姓名：${attempt.input_name ?? "—"}${attempt.published_score !== undefined ? `｜${attempt.timer_preview ? "本機試算" : "正式分數"}：${attempt.published_score}/${attempt.published_score_max ?? attempt.score_max ?? 100}` : ""}`, "response-attempt__meta");
+  if (attempt.timer_start) appendText(article, "p", (attempt.timer_preview ? "本機試算｜" : "計時扣分｜") + attempt.published_score_reason, "response-attempt__meta");
   if (attempt.eligible === false) appendText(article, "p", "⚠️ 此次回覆不符合採計時間／日期規則，未列入正式成績。", "response-attempt__warning");
   const responses = Array.isArray(attempt.responses) ? attempt.responses : [];
   if (!responses.length) {
@@ -912,6 +916,66 @@ function renderResponseAttempt(container, attempt, index) {
   container.append(article);
 }
 
+function identityIssue(item) {
+  return getReviewCategories(item).some(c => c === "class_or_seat_mismatch" || c === "name_field_mismatch");
+}
+
+function renderGradeDecision(item, attempts) {
+  const box = el.responseDialogReview;
+  const decision = getReviewDecision(item);
+  const attempt = attempts.find(a => a.form_key === item.form_key && a.source_row === item.source_row);
+  const mismatch = identityIssue(item);
+  const temporal = isTemporalMismatch(item);
+  if (!item.roster_class || (!mismatch && !temporal)) return;
+  const form = document.createElement("form");
+  form.className = "grade-decision";
+  box.append(form);
+  const differences = [];
+  for (const [field, value, expected] of [["班級",item.input_class,item.roster_class],["座號",item.input_seat,item.roster_seat],["姓名",item.input_name,item.matched_name]]) {
+    if (value !== expected && !(field === "座號" && normalizeSeatInput(value) === normalizeSeatInput(expected)))
+      differences.push(field + (value ? "填「" + value + "」" : "空白") + "，名單為 " + expected);
+  }
+  appendText(form,"strong",formatSubmittedAt(getSubmissionDisplayTime(item)) + " · 原始 " + item.score + " 分");
+  if (differences.length) appendText(form,"span",differences.join("。"));
+  if (temporal) appendText(form,"span", "上課時段 " + (item.class_window || "待核對") + "，下課後另含 5 分鐘。班級主要日期 " + (item.expected_class_date || "待核對"));
+  const penalty = attempt?.identity_penalty;
+  if (mismatch) appendText(form,"span",penalty ? "預設扣 20 分，扣後 " + attempt.published_score + " 分" : "本筆未扣資料錯誤分。公告前回覆免扣。");
+  const choice = appendText(form,"select","");
+  choice.setAttribute("aria-label","採計方式");
+  const options = temporal ? [["","請選擇採計方式"],["accept","同意採計"],["reject","不予採計"]] :
+    penalty ? [["keep_penalty","維持扣分"],["waive","免扣資料錯誤分"]] : [["acknowledge","確認資料，保留原成績"]];
+  for (const [value,label] of options) choice.add(new Option(label,value));
+  if (decision?.grade_action && options.some(([value])=>value === decision.grade_action)) choice.value = decision.grade_action;
+  const note = appendText(form,"textarea","");
+  note.placeholder = "學生理由或教師備註（選填）";
+  note.setAttribute("aria-label","學生理由或教師備註");
+  note.value = decision?.note || "";
+  const save = appendText(form,"button",decision?.grade_action ? "更新確認" : "標記為已確認","review-action-button");
+  save.type = "submit";
+  const local = reviewDecisionStore.decisions[reviewDecisionKey(item)];
+  const status = appendText(form,"span",local?.grade_action ? "✓ 已確認 · 本機紀錄，待匯入" : "");
+  status.setAttribute("role","status");
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!choice.value) {status.textContent = "請先選擇採計方式"; return;}
+    const fields = {verdict: choice.value === "reject" ? "unresolved" : "confirmed",
+      confirmed_class:item.roster_class,confirmed_seat:item.roster_seat,confirmed_name:item.matched_name,note:note.value.trim()};
+    reviewDecisionStore.decisions[reviewDecisionKey(item)] = {...makeReviewDecision(item,fields), grade_action:choice.value};
+    const saved = saveReviewDecisionStore();
+    status.textContent = saved ? "✓ 已確認 · 已存本機，待匯入" : "瀏覽器無法保存，請立即下載紀錄";
+    save.textContent = "更新確認";
+    renderHeader();
+    renderClassView();
+    if (displayedStudent) renderStudentResults(displayedStudent);
+    if (REVIEW_MODE) renderReview();
+    if (responseDialogState.reviewItems.every(x=>getReviewDisposition(x).status==="resolved")) {
+      responseDialogState.reviewNotice = {reason:"已確認，正式成績以匯入後為準。"};
+      box.querySelector("strong").textContent = "✓ 已確認";
+      box.classList.add("response-dialog__review--resolved");
+    }
+  };
+}
+
 function renderResponseDialog() {
   if (!responseDialogState) return;
   const { title, summary, attempts, reviewItems, reviewNotice } = responseDialogState;
@@ -929,7 +993,14 @@ function renderResponseDialog() {
       el.responseDialogReview.className = "response-dialog__review";
       appendText(el.responseDialogReview, "strong", `待處理原因（${reviewItems.length} 筆）`, "response-dialog__review-title");
     }
-    for (const item of reviewItems) appendText(el.responseDialogReview, "span", formatReviewReason(item), "response-dialog__review-item");
+    for (const item of reviewItems) {
+      appendText(el.responseDialogReview, "span", formatReviewReason(item), "response-dialog__review-item");
+      renderGradeDecision(item,attempts);
+    }
+    if (el.responseDialogReview.querySelector("form")) {
+      appendText(el.responseDialogReview,"span","確認僅存此瀏覽器。下載後交給 Codex 核對並更新正式成績。");
+      appendText(el.responseDialogReview,"button","下載本機判斷紀錄","review-action-button").onclick = downloadReviewDecisions;
+    }
   } else {
     el.responseDialogReview.hidden = true;
   }
@@ -995,10 +1066,10 @@ function scoreCell(entry, context = {}) {
     target.className = "score-cell__button";
     target.dataset.responseKey = [context.episode, context.student.class, normalizeSeatInput(context.student.seat)].join("|");
     if (reviewState === "pending") target.classList.add("score-cell__button--review");
-    if (reviewState === "resolved" || reviewState === "confirmed") target.classList.add("score-cell__button--resolved");
+    if (reviewState === "identity") target.classList.add("score-cell__button--resolved");
     target.title = reviewState === "pending"
       ? "此 EP 尚未判斷；點擊查看原因與原始填答"
-      : reviewState === "resolved" || reviewState === "confirmed"
+      : reviewState === "identity" ? "資料不符，點擊核對" : reviewState === "confirmed"
         ? "教師已判斷；點擊查看決定說明與原始填答"
         : "點擊查看原始填答";
     cell.append(target);
@@ -1006,12 +1077,15 @@ function scoreCell(entry, context = {}) {
   const pill = appendText(target, "span", text, `score-pill ${className}`);
   if (status === "pending_review") pill.title = "此 EP 有多次回覆，尚待確認正式分數";
   if (status === "no_response") pill.title = "目前沒有回覆資料";
+  if (result?.preview) appendText(target, "span", "本機試算", "score-time");
   if (result?.submittedAt) {
     const time = appendText(target, "time", formatSubmittedAt(result.submittedAt), "score-time");
     time.title = "正式選取回覆送出時間";
   }
-  if (reviewState === "resolved" || reviewState === "confirmed") {
-    appendText(target, "span", "✓ 已判斷", "score-review-label");
+  if (reviewState === "identity") {
+    appendText(target, "span", "⚠ 資料不符", "score-review-label");
+  } else if (reviewState === "confirmed") {
+    appendText(target, "span", reviewItems.some(i=>getReviewDecision(i)?.grade_action) ? "✓ 已確認" : "✓ 已處理", "score-review-label");
   } else if (reviewItems.length) {
     appendText(target, "span", `⚠ ${reviewItems.length} 筆待判斷`, "score-review-label");
   }
@@ -1047,6 +1121,7 @@ function normalizeSeatInput(value) {
 }
 
 function renderStudentResults(student) {
+  displayedStudent = student;
   el.studentBody.replaceChildren();
   for (const episode of data.episodes) {
     const row = document.createElement("tr");
@@ -1109,6 +1184,7 @@ function renderIssues() {
 
 function selectClass(className) {
   currentClassName = className;
+  try { sessionStorage.setItem("lesson-class",className); } catch {}
   updateEpisodeViewControls(currentClassName);
   renderClassView();
   el.panel.hidden = false;
@@ -1128,6 +1204,8 @@ function lookupClass(event) {
   event.preventDefault();
   const className = normalizeClassInput(el.classInput.value);
   el.classInput.value = className;
+  el.studentClassInput.value = "";
+  try { sessionStorage.removeItem("lesson-class"); } catch {}
   if (!/^\d{3}$/u.test(className)) {
     el.panel.hidden = true;
     el.classStatus.textContent = "請輸入三位數班級號碼。";
@@ -1139,18 +1217,39 @@ function lookupClass(event) {
     return;
   }
   el.classStatus.textContent = `目前顯示 ${className} 班成績。`;
+  el.studentClassInput.value = className;
   selectClass(className);
 }
 
 async function activate(password, restored = false) {
   if (activating) return;
   activating = true;
+  const loginTime = Date.now();
   const button = el.gateForm.querySelector("button");
   el.gateStatus.textContent = restored ? "載入登入狀態…" : "驗證中…";
   el.passwordInput.disabled = true;
   button.disabled = true;
   try {
     data = await decryptPayload(password);
+    if (!restored && REVIEW_MODE) {
+      history.replaceState(null,"",location.pathname);
+      REVIEW_MODE = false;
+    }
+    let timers;
+    try { timers = readTimers(); } catch { timers = null; }
+    if (timers?.size) {
+      // 已匯入的正式起點優先，裝置不能覆蓋已結算的場次。
+      for (const row of data.lesson_timers ?? []) timers.delete(timerKey(row.group,row.ep,row.start));
+      for (const student of data.students) {
+        for (const [ep,entry] of Object.entries(student.scores)) {
+          for (const a of entry?.attempts ?? []) {
+            if (a.timer_start) continue;
+            applyTiming(a,student.class,ep,timers);
+            if (a.timer_start) a.timer_preview = true;
+          }
+        }
+      }
+    }
     rebuildReviewIndex();
     loadReviewDecisionStore();
     if (!restored) saveSessionPassword(password);
@@ -1168,12 +1267,21 @@ async function activate(password, restored = false) {
       el.issuePanel.hidden = true;
       renderReview();
     } else {
-    el.reviewPanel.hidden = true;
-    updateEpisodeViewControls();
-    el.classStatus.textContent = "請輸入班級號碼查看成績。";
-    el.classInput.focus();
-    el.issuePanel.hidden = true;
-  }
+      el.reviewPanel.hidden = true;
+      updateEpisodeViewControls();
+      const scheduled = classAt(data, loginTime);
+      el.classInput.value = scheduled ?? "";
+      try { sessionStorage.removeItem("lesson-class"); } catch {}
+      if (scheduled) {
+        selectClass(scheduled);
+        el.studentClassInput.value = scheduled;
+        el.classStatus.textContent = "依台北時間自動顯示 " + scheduled + " 班，可輸入其他班級切換。";
+      } else {
+        el.classStatus.textContent = "請輸入班級號碼查看成績。";
+      }
+      if (!timers) el.classStatus.textContent += " 無法讀取本機計時，僅顯示已發布分數。";
+      el.issuePanel.hidden = true;
+    }
   } catch {
     if (restored) clearSessionPassword();
     el.gateStatus.textContent = restored ? "登入狀態已失效，請重新輸入密碼。" : "密碼不正確或資料無法解密。";

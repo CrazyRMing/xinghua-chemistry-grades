@@ -1,3 +1,4 @@
+import { lessonTime, elapsed, readTimers, timerKey, storageKey } from "../lesson.mjs";
 const DATA_URL = "manifest.enc.json?v=20260913-1";
 const VIDEO_DATA_URL = "../data/videos.json?v=20260915-2";
 const DEFAULT_AAD = "xinghua-chemistry-forms-v1";
@@ -12,6 +13,7 @@ const episodeButtons = document.querySelector("#episode-buttons");
 const episodeDetail = document.querySelector("#episode-detail");
 const episodeTitle = document.querySelector("#episode-title");
 document.querySelector("#back").addEventListener("click", () => {
+  clearInterval(clockInterval);
   videoFrameWrap.replaceChildren();
   episodeDetail.hidden = true;
   document.body.classList.remove("playing");
@@ -289,6 +291,80 @@ function renderEpisodeForms() {
   for (const { label, form } of forms) episodeForms.append(renderForm(form, label));
 }
 
+const group = document.querySelector("#lesson-group");
+const clock = document.querySelector("#start-clock");
+const next = document.querySelector("#next-video");
+const help = document.querySelector("#clock-dialog");
+let clockInterval, clockRecord;
+
+function updateClock() {
+  if (clockRecord && clockRecord.start.slice(0,10) !== lessonTime().slice(0,10)) {
+    loadClock();
+    return;
+  }
+  const seconds = clockRecord ? elapsed(clockRecord.start) : 0;
+  clock.disabled = Boolean(clockRecord);
+  clock.dataset.state = !clockRecord ? "idle" : seconds >= 480 ? "done" : "running";
+  clock.textContent = !clockRecord ? "開始計時" : seconds < 0 ? "請核對時間" : seconds >= 480 ? "✓ 已滿 8 分鐘" :
+    "● 計時中 " + String(Math.floor(seconds / 60)).padStart(2,"0") + ":" + String(seconds % 60).padStart(2,"0");
+}
+
+function loadClock() {
+  clearInterval(clockInterval);
+  try {
+    clockRecord = readTimers().get(timerKey(group.value,currentEpisode,lessonTime()));
+    updateClock();
+    if (clockRecord) clockInterval = setInterval(updateClock, 1000);
+  } catch {
+    clockRecord = null;
+    clock.disabled = true;
+    clock.textContent = "計時儲存異常";
+  }
+}
+
+group.addEventListener("input", () => {
+  group.value = group.value.normalize("NFKC").replace(/\D/g,"");
+  loadClock();
+});
+clock.addEventListener("click", () => {
+  if (!/^\d{3}$/.test(group.value)) {
+    group.focus();
+    group.setCustomValidity("請先輸入三位數班級");
+    group.reportValidity();
+    group.setCustomValidity("");
+    return;
+  }
+  try {
+    const start = lessonTime();
+    const records = readTimers();
+    const key = timerKey(group.value,currentEpisode,start);
+    if (!records.has(key)) {
+      records.set(key,{group:group.value,ep:currentEpisode,start});
+      localStorage.setItem(storageKey, JSON.stringify([...records.values()]));
+    }
+    loadClock();
+    if (!clockRecord) throw Error();
+  } catch { alert("無法儲存計時，這次未開始。請檢查瀏覽器儲存空間。"); }
+});
+window.addEventListener("storage", e => { if (e.key === storageKey && !episodeDetail.hidden) loadClock(); });
+window.addEventListener("pageshow", () => { if (!episodeDetail.hidden) loadClock(); });
+document.querySelector("#clock-help").onclick = () => {
+  document.querySelector("#timer-detail").textContent = clockRecord ?
+    clockRecord.group + " 班 " + currentEpisode + " 開始於 " + clockRecord.start : "本集尚無可用起點。";
+  help.showModal();
+};
+document.querySelector("#export-clock").onclick = () => {
+  try {
+    const records = [...readTimers().values()];
+    if (!records.length) return alert("目前沒有計時紀錄。");
+    const a = document.createElement("a");
+    a.download = "lesson-timers.json";
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(records,null,2)],{type:"application/json"}));
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+  } catch { alert("計時紀錄無法讀取。"); }
+};
+
 function selectEpisode(label) {
   if (label === currentEpisode && !episodeDetail.hidden) return;
   const forms = formsByEpisode.get(label) ?? [];
@@ -301,6 +377,11 @@ function selectEpisode(label) {
   renderEpisodeQrControls(label);
   renderEpisodeForms();
   renderVideo(video, label);
+  const following = videos.find(v => v.episode > episodeNumber(label));
+  next.disabled = !following;
+  next.textContent = following ? "下一集 " + following.label + " ›" : "最後一集";
+  next.onclick = () => { if (following) selectEpisode(following.label); };
+  loadClock();
   episodeDetail.hidden = false;
   document.body.classList.add("playing");
   document.querySelector("#back").focus({ preventScroll: true });
@@ -313,6 +394,11 @@ async function activate(password, restored = false) {
   button.disabled = true;
   try {
     formManifest = await decryptManifest(password);
+    if (!restored && !requestedFormKey) {
+      saveSessionPassword(password);
+      if (readSessionPassword()) { location.replace("../"); return; }
+    }
+    try { group.value = sessionStorage.getItem("lesson-class") || ""; } catch {}
     videos = await loadVideos().catch((error) => {
       console.error("Unable to load video manifest", error);
       return [];

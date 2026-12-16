@@ -295,3 +295,7 @@ footer { overflow-wrap: anywhere; display: flex; justify-content: space-between;
   main { width: 100%; padding: 0; }
   .class-panel { box-shadow: none; border: 0; }
 }
+.grade-decision { display:grid; gap:.5rem; border-top:1px solid currentColor; padding:.7rem 0; min-width:0; }
+.grade-decision :is(select,textarea) { font:inherit; padding:.6rem; border:1px solid #89969c; background:white; color:#163040; border-radius:.5rem; width:100%; min-width:0; box-sizing:border-box; }
+.score-cell__button--resolved .score-pill { background:#ffe991; color:#704800; }
+.score-cell__button--review .score-pill { background:#ffd6d3; color:#961c12; }
